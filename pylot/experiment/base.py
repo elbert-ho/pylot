@@ -55,23 +55,61 @@ class BaseExperiment:
         if "log.properties" in self.config:
             self.properties.update(self.config["log.properties"])
 
+    def _dist_info():
+        try:
+            import torch.distributed as dist
+            if dist.is_available() and dist.is_initialized():
+                return dist.get_rank(), dist.get_world_size(), True
+        except Exception:
+            pass
+        return 0, 1, False
+
+    def _barrier():
+        try:
+            import torch.distributed as dist
+            if dist.is_available() and dist.is_initialized():
+                dist.barrier()
+        except Exception:
+            pass
+
     @classmethod
     def from_config(cls, config) -> "BaseExperiment":
         if isinstance(config, HDict):
             config = config.to_dict()
 
+        rank, world, is_dist = _dist_info()
+
         root = pathlib.Path()
         if "log" in config:
             root = pathlib.Path(config["log"].get("root", "."))
-        create_time, nonce = generate_tuid()
-        digest = config_digest(config)
-        uuid = f"{create_time}-{nonce}-{digest}"
-        path = root / uuid
-        metadata = {"create_time": create_time, "nonce": nonce, "digest": digest}
-        autosave(metadata, path / "metadata.json")
 
-        autosave(config, path / "config.yml")
-        return cls(str(path.absolute()))
+        uuid = None
+
+        if rank == 0:
+            create_time, nonce = generate_tuid()
+            digest = config_digest(config)
+            uuid = f"{create_time}-{nonce}-{digest}"
+
+            path = root / uuid
+            path.mkdir(parents=True, exist_ok=False)
+
+            metadata = {"create_time": create_time, "nonce": nonce, "digest": digest}
+            autosave(metadata, path / "metadata.json")
+            autosave(config, path / "config.yml")
+
+        # broadcast uuid to everyone so they all use the same directory
+        if is_dist:
+            import torch.distributed as dist
+            obj_list = [uuid]
+            dist.broadcast_object_list(obj_list, src=0)
+            uuid = obj_list[0]
+
+        path = (root / uuid).absolute()
+
+        # ensure directory + files exist before nonzero ranks try to read them
+        _barrier()
+
+        return cls(str(path))
 
     @property
     def metrics(self):

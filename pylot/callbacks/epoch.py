@@ -139,7 +139,7 @@ class ModelCheckpoint:
         mode: Literal["auto", "min", "max"] = "auto",
         phase: str = "val",
         # save_top_k: int = 1,
-        save_freq: int = 1,
+        save_freq: int = 10,
     ):
 
         self.phase = phase
@@ -187,16 +187,30 @@ class ModelCheckpoint:
             #     if src.exists():
             #         src.rename(ckpt_path / f"{tag}_{i+1}.pt")
             # self.experiment.checkpoint(tag)
-            self._best_state = copy.deepcopy(self.experiment.state)
+
+            # for inference
+            try:
+                self._best_state = {"model": self.experiment.accelerator.unwrap_model(self.experiment.model).state_dict(), "optim": self.experiment.optim.state_dict(), "_epoch": self.experiment.properties["epoch"]}
+            except:
+                self._best_state = copy.deepcopy(self.experiment.state)
             self._have_to_save = True
 
         if epoch % self.save_freq == 0 and self._have_to_save:
             if not (self.experiment.path / "checkpoints").exists(): 
                 (self.experiment.path / "checkpoints").mkdir(parents=True, exist_ok=True)
-            with (self.experiment.path / f"checkpoints/{tag}.pt").open("wb") as f:
-                print(f"Saving model with {tag}")
-                torch.save(self._best_state, f)
-                self._have_to_save = False
+            # with (self.experiment.path / f"checkpoints/{tag}.pt").open("wb") as f:
+            #     print(f"Saving model with {tag}")
+            #     torch.save(self._best_state, f)
+
+            print(f"Saving model with {tag}")
+            self._have_to_save = False
+            try:
+                with (self.experiment.path / f"checkpoints/{tag}.pt").open("wb") as f:
+                    self.experiment.accelerator.save(self._best_state, f)
+            except:
+                with (self.experiment.path / f"checkpoints/{tag}.pt").open("wb") as f:
+                    torch.save(self._best_state, f)
+
 
 
 def JobProgress(experiment):
