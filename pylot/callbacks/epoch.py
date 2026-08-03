@@ -138,8 +138,7 @@ class ModelCheckpoint:
         monitor: str = "loss",
         mode: Literal["auto", "min", "max"] = "auto",
         phase: str = "val",
-        # save_top_k: int = 1,
-        save_freq: int = 10,
+        save_freq: int = 1,
     ):
 
         self.phase = phase
@@ -172,14 +171,10 @@ class ModelCheckpoint:
         metrics = self.experiment.metrics.df
         metrics = metrics[metrics.phase == self.phase]
         history = metrics[metrics.epoch < epoch]
-
         quantity = self.monitor
-
         tag = f"{self.mode}-{self.phase}-{quantity}"
-
         prev_best = getattr(history[quantity], self.mode)()
         current_best = getattr(metrics[quantity], self.mode)()
-
         if prev_best != current_best:
             # ckpt_path = self.experiment.path / "checkpoints"
             # for i in range(self.save_top_k - 1, 0, -1):
@@ -190,10 +185,25 @@ class ModelCheckpoint:
 
             # for inference
             try:
-                self._best_state = {"model": self.experiment.accelerator.unwrap_model(self.experiment.model).state_dict(), "optim": self.experiment.optim.state_dict(), "_epoch": self.experiment.properties["epoch"]}
-            except:
-                self._best_state = copy.deepcopy(self.experiment.state)
+                model_sd = self.experiment.accelerator.unwrap_model(self.experiment.model).state_dict()
+            except Exception:
+                # fallback: sometimes experiment.model is already unwrapped
+                model_sd = self.experiment.model.state_dict()
+
+            best_state = {
+                "model": model_sd,
+                "optim": self.experiment.optim.state_dict(),
+                "_epoch": self.experiment.properties.get("epoch", epoch),
+            }
+
+            # include scheduler state if present
+            lr_sched = getattr(self.experiment, "lr_scheduler", None)
+            if lr_sched is not None:
+                best_state["lr_scheduler"] = lr_sched.state_dict()
+
+            self._best_state = best_state
             self._have_to_save = True
+
 
         if epoch % self.save_freq == 0 and self._have_to_save:
             if not (self.experiment.path / "checkpoints").exists(): 

@@ -51,19 +51,43 @@ class TrainExperiment(BaseExperiment):
         self.model = eval_config(self.config["model"])
         self.properties["num_params"] = num_params(self.model)
 
+    def _inject_optimizer_into_lr_schedulers(self, cfg, optimizer):
+        # Recursively walk dict/list and add optimizer to any lr_scheduler configs
+        if isinstance(cfg, list):
+            return [self._inject_optimizer_into_lr_schedulers(x, optimizer) for x in cfg]
+        if isinstance(cfg, dict):
+            cfg = dict(cfg)
+            cls = cfg.get("_class", "")
+            if isinstance(cls, str) and cls.startswith("torch.optim.lr_scheduler.") and "optimizer" not in cfg:
+                cfg["optimizer"] = optimizer
+            for k, v in list(cfg.items()):
+                cfg[k] = self._inject_optimizer_into_lr_schedulers(v, optimizer)
+            return cfg
+        return cfg
+
     def build_optim(self):
         optim_cfg = self.config["optim"].to_dict()
-        # TODO add lr_scheduler support
-        # self.lr_scheduler = eval_config(opt_cfg.pop('lr_scheduler', None)
+        sched_cfg = optim_cfg.pop("lr_scheduler", None)
 
+        # param groups
         if "weight_decay" in optim_cfg:
-            optim_cfg["params"] = split_param_groups_by_weight_decay(
-                self.model, optim_cfg["weight_decay"]
-            )
+            wd = optim_cfg["weight_decay"]
+            optim_cfg["params"] = split_param_groups_by_weight_decay(self.model, wd)
         else:
             optim_cfg["params"] = self.model.parameters()
 
+        # optimizer
         self.optim = eval_config(optim_cfg)
+
+        # add scheduler
+        self.lr_scheduler = None
+        if sched_cfg is not None:
+            if not isinstance(sched_cfg, dict):
+                sched_cfg = sched_cfg.to_dict()
+            sched_cfg = dict(sched_cfg)
+            sched_cfg = self._inject_optimizer_into_lr_schedulers(sched_cfg, self.optim)
+            self.lr_scheduler = eval_config(sched_cfg)
+
 
     def build_loss(self):
         self.loss_func = eval_config(self.config["loss_func"])
@@ -242,7 +266,11 @@ class TrainExperiment(BaseExperiment):
     def compute_metrics(self, outputs):
         metrics = {"loss": outputs["loss"].item()}
         for name, fn in self.metric_fns.items():
-            value = fn(outputs["ypred"], outputs["ytrue"])
+            if "mask" in outputs:
+                value = fn(outputs["ypred"], outputs["ytrue"], mask=outputs["mask"])
+            else:
+                value = fn(outputs["ypred"], outputs["ytrue"])
+
             if isinstance(value, torch.Tensor):
                 value = value.item()
             metrics[name] = value

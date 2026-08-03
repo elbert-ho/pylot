@@ -55,6 +55,7 @@ class BaseExperiment:
         if "log.properties" in self.config:
             self.properties.update(self.config["log.properties"])
 
+    @staticmethod
     def _dist_info():
         try:
             import torch.distributed as dist
@@ -64,6 +65,7 @@ class BaseExperiment:
             pass
         return 0, 1, False
 
+    @staticmethod
     def _barrier():
         try:
             import torch.distributed as dist
@@ -77,7 +79,7 @@ class BaseExperiment:
         if isinstance(config, HDict):
             config = config.to_dict()
 
-        rank, world, is_dist = _dist_info()
+        rank, world, is_dist = cls._dist_info()
 
         root = pathlib.Path()
         if "log" in config:
@@ -107,7 +109,7 @@ class BaseExperiment:
         path = (root / uuid).absolute()
 
         # ensure directory + files exist before nonzero ranks try to read them
-        _barrier()
+        cls._barrier()
 
         return cls(str(path))
 
